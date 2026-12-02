@@ -1,0 +1,11 @@
+{
+  "name": "web-snapshot-capture",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Edge/Chrome 扩展：把当前网页保存成可离线还原的快照，并下载原图",
+  "scripts": {
+    "test:zip": "node test/zip.test.mjs",
+    "test:e2e": "python test/e2e_test.py"
+  }
+}

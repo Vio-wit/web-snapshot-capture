@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>快照测试页 · 演示站点</title>
+  <meta name="description" content="用于验证网页快照采集器的本地测试页">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="hero">
+    <div class="hero-inner">
+      <h1>测试页标题：网页快照采集器验收</h1>
+      <p class="sub">这一段用于验证标题、正文与背景图是否被完整保存。</p>
+    </div>
+  </header>
+
+  <nav class="crumbs"><a href="/index.html">首页</a> / <a href="https://example.com/a?b=1">示例外链</a></nav>
+
+  <main>
+    <section class="card">
+      <h2>一、正文段落</h2>
+      <p id="p1">第一段：这里是一段比较长的中文正文，用来确认快照会把段落文字连同排版一起保存下来，断网之后仍然可以阅读。</p>
+      <p>第二段：图片区在下面，包含普通图片、懒加载图片和 CSS 背景图三种情况。</p>
+      <ul>
+        <li>列表项 A：应保存</li>
+        <li>列表项 B：应保存</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>二、图片</h2>
+      <div class="gallery">
+        <img src="img/red.png" alt="红色测试图" width="320" height="200">
+        <img src="img/green.png" alt="绿色测试图" width="320" height="200">
+        <img src="img/blue.png" alt="蓝色测试图" width="320" height="200">
+      </div>
+      <div class="lazy-wrap">
+        <img id="lazy" alt="懒加载测试图" width="320" height="200">
+      </div>
+      <div class="bgbox">这个方块用 CSS 背景图</div>
+    </section>
+
+    <section class="card">
+      <h2>三、表格与字段</h2>
+      <table>
+        <thead><tr><th>姓名</th><th>学号</th><th>专业</th></tr></thead>
+        <tbody>
+          <tr><td>张三</td><td>2024001</td><td>示例专业</td></tr>
+          <tr><td>李四</td><td>2024002</td><td>另一个专业</td></tr>
+        </tbody>
+      </table>
+
+      <form onsubmit="return false">
+        <p><label for="name">姓名</label><input id="name" name="name" type="text" placeholder="请输入姓名"></p>
+        <p><label for="pwd">密码</label><input id="pwd" name="pwd" type="password"></p>
+        <p><label for="city">城市</label>
+          <select id="city" name="city">
+            <option>苏州</option>
+            <option selected>示例城市</option>
+            <option>上海</option>
+          </select>
+        </p>
+        <p><label for="memo">备注</label><textarea id="memo" name="memo" rows="3"></textarea></p>
+        <p><label><input type="checkbox" id="agree" checked> 已阅读</label></p>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>四、画布与内嵌框架</h2>
+      <canvas id="cv" width="300" height="120"></canvas>
+      <iframe src="frame.html" width="320" height="120" title="内嵌测试"></iframe>
+    </section>
+
+    <section class="card tall">
+      <h2>五、长内容（用于撑开滚动）</h2>
+      <p>填充段落 01：滚动预热时会依次经过这些内容。</p>
+      <p>填充段落 02：滚动预热时会依次经过这些内容。</p>
+      <p>填充段落 03：滚动预热时会依次经过这些内容。</p>
+      <p>填充段落 04：滚动预热时会依次经过这些内容。</p>
+      <p>填充段落 05：滚动预热时会依次经过这些内容。</p>
+      <p>填充段落 06：滚动预热时会依次经过这些内容。</p>
+      <p>填充段落 07：滚动预热时会依次经过这些内容。</p>
+      <p>填充段落 08：滚动预热时会依次经过这些内容。</p>
+      <p>填充段落 09：滚动预热时会依次经过这些内容。</p>
+      <p>填充段落 10：滚动预热时会依次经过这些内容。</p>
+    </section>
+  </main>
+
+  <footer class="foot">页脚 © 2026 本地测试</footer>
+
+  <div class="modal" role="dialog" aria-modal="true" id="promo">
+    <h3>限时活动</h3>
+    <p>这是一层页面内弹窗，用于验证弹窗内容能否被单独保存下来。</p>
+    <div><button>知道了</button><button>查看详情</button></div>
+  </div>
+
+  <script>
+    // 预填表单，验证「看得见的字段值」能否被保存
+    document.getElementById('name').value = '测试用户';
+    document.getElementById('pwd').value = 'secret123';
+    document.getElementById('memo').value = '这是备注里的内容，应该被固化进快照。';
+
+    // 懒加载：进入视口后再赋 src
+    (function () {
+      const img = document.getElementById('lazy');
+      const io = new IntersectionObserver((entries) => {
+        entries.forEach((e) => {
+          if (e.isIntersecting && !img.src) {
+            img.src = 'img/lazy.png';
+            io.disconnect();
+          }
+        });
+      }, { rootMargin: '200px' });
+      io.observe(img);
+    })();
+
+    // 画布：验证 canvas 能否导出成图片
+    (function () {
+      const cv = document.getElementById('cv');
+      const ctx = cv.getContext('2d');
+      const grad = ctx.createLinearGradient(0, 0, 300, 0);
+      grad.addColorStop(0, '#f97316');
+      grad.addColorStop(1, '#7c3aed');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 300, 120);
+      ctx.fillStyle = '#fff';
+      ctx.font = '20px sans-serif';
+      ctx.fillText('CANVAS 内容', 70, 70);
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>网页快照采集器</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="head">
+    <div class="brand">
+      <span class="dot"></span>
+      <h1>网页快照采集器</h1>
+    </div>
+    <span class="ver" id="ver">v1.1.0</span>
+  </header>
+
+  <section class="page">
+    <div class="page-title" id="pageTitle">读取当前页面…</div>
+    <div class="page-host" id="pageHost"></div>
+  </section>
+
+  <section class="dest">
+    <div class="dest-row">
+      <div class="dest-info">
+        <div class="dest-label">保存位置</div>
+        <div class="dest-path" id="destPath">未选择文件夹</div>
+      </div>
+      <button class="mini" id="pickDir">选择</button>
+    </div>
+    <div class="dest-tip" id="destTip">首次使用请选一个本地文件夹（建议 K:\work\网页内容采集插件\快照）</div>
+  </section>
+
+  <section class="opts">
+    <div class="row-label">采集范围</div>
+    <div class="seg">
+      <label><input type="radio" name="scope" value="full" checked><span>整页（自动滚动）</span></label>
+      <label><input type="radio" name="scope" value="viewport"><span>仅当前视口</span></label>
+    </div>
+
+    <label class="row"><input type="checkbox" id="opt-images" checked><span>下载页面原图</span></label>
+    <label class="row"><input type="checkbox" id="opt-fields" checked><span>生成字段清单 data.json</span></label>
+    <label class="row"><input type="checkbox" id="opt-dialogs" checked><span>提取页面内弹窗/浮层</span></label>
+    <label class="row"><input type="checkbox" id="opt-raw" checked><span>保留原件（原始 HTML）</span></label>
+    <label class="row"><input type="checkbox" id="opt-unfix"><span>解除固定/悬浮定位</span></label>
+    <label class="row"><input type="checkbox" id="opt-banner" checked><span>顶部加采集信息条</span></label>
+  </section>
+
+  <button class="primary" id="run">保存当前页</button>
+  <div class="hint">快捷键 Alt+Shift+S · 保存期间请不要关闭这个窗口</div>
+
+  <section class="progress" id="progress" hidden>
+    <div class="bar"><div class="bar-in" id="barIn"></div></div>
+    <div class="progress-text" id="progressText">准备中…</div>
+  </section>
+
+  <section class="result" id="result" hidden>
+    <div class="result-main" id="resultMain"></div>
+    <div class="result-sub" id="resultSub"></div>
+    <div class="result-warn" id="resultWarn" hidden></div>
+    <div class="result-actions">
+      <button class="ghost" id="openFolder">打开所在文件夹</button>
+      <button class="ghost" id="openSnapshot">打开快照</button>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <span id="lastTip">还没有保存记录</span>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

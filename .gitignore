@@ -1,0 +1,24 @@
+# 测试产物与临时目录
+test/artifacts/
+test/.tmp/
+*.log
+
+# 本地快照输出
+快照/
+网页快照/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# 依赖
+node_modules/
+package-lock.json
+
+# 打包产物
+*.zip
+*.crx
+*.pem
