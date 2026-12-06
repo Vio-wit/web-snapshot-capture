@@ -23,6 +23,7 @@ const STAGES = {
 const DB_NAME = 'snapshot-db';
 const DB_STORE = 'kv';
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 300 * 1024 * 1024;
 
 let rootHandle = null;
 let running = false;
@@ -94,6 +95,17 @@ function extOf(contentType, url) {
   const m = String(url || '').match(/\.(jpe?g|png|gif|webp|avif|svg|bmp|ico)(?=$|[?#])/i);
   if (m) return m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
   return 'jpg';
+}
+
+function videoExtOf(contentType, url) {
+  const ct = String(contentType || '').toLowerCase();
+  if (ct.includes('webm')) return 'webm';
+  if (ct.includes('quicktime')) return 'mov';
+  if (ct.includes('matroska')) return 'mkv';
+  if (ct.includes('mp4') || ct.includes('m4v')) return 'mp4';
+  const m = String(url || '').match(/\.(mp4|m4v|webm|mov|mkv)(?=$|[?#])/i);
+  if (m) return m[1].toLowerCase().replace('m4v', 'mp4');
+  return 'mp4';
 }
 
 function nowText() {
@@ -174,6 +186,49 @@ async function fetchImage(url) {
   }
 }
 
+/* 视频直接流式写盘，避免几百 MB 全塞进内存 */
+async function fetchVideoToFile(url, dirHandle, name) {
+  let resp;
+  try {
+    resp = await fetch(url, { credentials: 'include' });
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+  if (!resp.ok) {
+    try { await resp.body?.cancel(); } catch (e) { /* ignore */ }
+    return { ok: false, error: 'HTTP ' + resp.status };
+  }
+  const total = Number(resp.headers.get('content-length') || 0);
+  if (total > MAX_VIDEO_BYTES) {
+    return { ok: false, error: '超过 ' + Math.round(total / 1048576) + 'MB' };
+  }
+  let writable = null;
+  try {
+    const fh = await dirHandle.getFileHandle(name, { create: true });
+    writable = await fh.createWritable();
+    const reader = resp.body.getReader();
+    let written = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      written += value.byteLength;
+      if (written > MAX_VIDEO_BYTES) {
+        await writable.abort();
+        writable = null;
+        return { ok: false, error: '超过 300MB 已中止' };
+      }
+      await writable.write(value);
+    }
+    await writable.close();
+    writable = null;
+    if (!written) return { ok: false, error: '空文件' };
+    return { ok: true, bytes: written };
+  } catch (e) {
+    try { if (writable) await writable.abort(); } catch (e2) { /* ignore */ }
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
 /* ---------------- 主流程 ---------------- */
 
 async function writeSnapshot(capture) {
@@ -242,6 +297,31 @@ async function writeSnapshot(capture) {
     await Promise.all(workers);
   }
 
+  // 1.5) 视频
+  const videos = capture.videos || [];
+  const videoFiles = [];       // { index, file, bytes, url }
+  const videoFailed = [];
+  if (videos.length) {
+    let vidDir = null;
+    for (let i = 0; i < videos.length; i++) {
+      const v = videos[i];
+      setProgress('download', '下载视频 ' + (i + 1) + '/' + videos.length);
+      if (!v.url || v.blob) {
+        videoFailed.push({ url: v.url || '', error: v.blob ? 'blob 地址无法直接保存' : '空地址' });
+        continue;
+      }
+      try {
+        if (!vidDir) vidDir = await roundDir.getDirectoryHandle('videos', { create: true });
+        const name = String(i + 1).padStart(3, '0') + '.' + videoExtOf('', v.url);
+        const got = await fetchVideoToFile(v.url, vidDir, name);
+        if (got.ok) videoFiles.push({ index: v.index, file: name, bytes: got.bytes, url: v.url });
+        else videoFailed.push({ url: v.url, error: got.error });
+      } catch (e) {
+        videoFailed.push({ url: v.url, error: String((e && e.message) || e) });
+      }
+    }
+  }
+
   // 2) HTML：占位符换成真实文件名
   const urlByToken = new Map(images.map((i) => [i.token, i.url]));
   let html = String(capture.html).replace(/%%IMG_(\d+)%%/g, (token) => {
@@ -250,6 +330,17 @@ async function writeSnapshot(capture) {
     return urlByToken.get(token) || '';
   });
   html = html.replace(/data-snap-src="/g, 'src="');
+
+  // 视频槽位换成真正的 <video>
+  videoFiles.forEach((v) => {
+    const re = new RegExp('<div[^>]*data-snap-video-slot="' + v.index + '"[^>]*>[\\s\\S]*?</div>');
+    html = html.replace(re,
+      '<video controls preload="metadata" playsinline src="videos/' + v.file + '"' +
+      ' style="max-width:100%;height:auto;background:#0f172a;border-radius:8px;"></video>');
+  });
+  // 没下到的视频，把提示文字改成「未能保存」
+  html = html.replace(/(<div[^>]*data-snap-video-slot="\d+"[^>]*>)([\s\S]*?)(<\/div>)/g,
+    (m, open, inner, close) => open + inner.replace(/视频未随快照保存（仅封面）/g, '视频未能保存（仅封面）') + close);
 
   setProgress('html', '写入 index.html');
   await writeFile(roundDir, 'index.html', html);
@@ -268,6 +359,13 @@ async function writeSnapshot(capture) {
       const name = token ? nameByToken.get(token) : null;
       return Object.assign({}, img, { localFile: name ? 'images/' + name : '' });
     });
+    data.videos = (data.videos || []).map((v) => {
+      const hit = videoFiles.find((f) => f.index === v.index);
+      return Object.assign({}, v, {
+        localFile: hit ? 'videos/' + hit.file : '',
+        bytes: hit ? hit.bytes : 0
+      });
+    });
     data.snapshot = {
       round,
       site,
@@ -276,6 +374,8 @@ async function writeSnapshot(capture) {
       savedAt: nowText(),
       imagesSaved: nameByToken.size,
       imagesFailed: failed.length,
+      videosSaved: videoFiles.length,
+      videosFailed: videoFailed.length,
       warnings: capture.report.warnings,
       stats: capture.report.stats
     };
@@ -300,16 +400,19 @@ async function writeSnapshot(capture) {
     '  round-N/data.json    字段清单：标题/正文/表单/表格/链接/图片/弹窗',
     '  round-N/dialogs.json 页面内弹窗与浮层内容（如有）',
     '  round-N/images/      页面上的原始图片',
+    '  round-N/videos/      页面上的视频文件（如有）',
     '  _raw/round-N.html    原件：未改写的 DOM（含脚本），仅供分析',
     '',
     '【本轮统计】',
     '  图片：' + nameByToken.size + ' 张成功 / ' + failed.length + ' 张失败（共 ' + images.length + ' 张）',
+    '  视频：' + videoFiles.length + ' 个成功 / ' + videoFailed.length + ' 个失败（共 ' + videos.length + ' 个）',
     '  表单字段：' + ((capture.report.stats && capture.report.stats.formFields) || 0) + ' 个',
     '  弹窗/浮层：' + ((capture.report.stats && capture.report.stats.dialogs) || 0) + ' 个',
     '  采集耗时：' + ((capture.report.stats && capture.report.stats.ms) || 0) + ' ms',
     '',
     '【已知限制】',
-    '  · 视频、音频、iframe 内部内容、实时接口数据不保存；',
+    '  · 音频、iframe 内部内容、实时接口数据不保存；',
+    '  · 分片流（HLS/DASH）视频只能拿到单段地址，可能不完整；',
     '  · 跨域样式表未开放 CORS 时可能缺样式；',
     '  · 虚拟滚动列表只保留滚动过程中出现过的内容；',
     '  · 密码字段不写入快照。'
@@ -317,6 +420,10 @@ async function writeSnapshot(capture) {
   if (failed.length) {
     readme.push('', '【图片失败清单（前 30 条）】');
     failed.slice(0, 30).forEach((f) => readme.push('  · ' + f.error + ' → ' + f.url));
+  }
+  if (videoFailed.length) {
+    readme.push('', '【视频失败清单】');
+    videoFailed.slice(0, 10).forEach((f) => readme.push('  · ' + f.error + ' → ' + f.url));
   }
   await writeFile(pageDir, 'README.txt', readme.join('\n'));
 
@@ -330,6 +437,8 @@ async function writeSnapshot(capture) {
       signature: sig,
       images: nameByToken.size,
       imagesFailed: failed.length,
+      videos: videoFiles.length,
+      videosFailed: videoFailed.length,
       dialogs: (capture.report.stats && capture.report.stats.dialogs) || 0
     }])
   };
@@ -357,6 +466,8 @@ async function writeSnapshot(capture) {
     dirLabel: site + '/' + page + '/round-' + round,
     imagesSaved: nameByToken.size,
     imagesFailed: failed.length,
+    videosSaved: videoFiles.length,
+    videosFailed: videoFailed.length,
     dialogs: (capture.report.stats && capture.report.stats.dialogs) || 0,
     title
   };
@@ -381,8 +492,10 @@ function showFolderResult(r) {
     $('resultSub').textContent = r.dirLabel + ' · 第 ' + r.checks + ' 次检查';
     $('resultWarn').hidden = true;
   } else {
-    $('resultMain').textContent = '已保存第 ' + r.round + ' 轮（' + r.imagesSaved + ' 张图）';
-    $('resultSub').textContent = r.dirLabel + (r.imagesFailed ? ' · 失败 ' + r.imagesFailed + ' 张' : '') +
+    $('resultMain').textContent = '已保存第 ' + r.round + ' 轮（' + r.imagesSaved + ' 张图' +
+      (r.videosSaved ? '、' + r.videosSaved + ' 个视频' : '') + '）';
+    $('resultSub').textContent = r.dirLabel + (r.imagesFailed ? ' · 图片失败 ' + r.imagesFailed + ' 张' : '') +
+      (r.videosFailed ? ' · 视频失败 ' + r.videosFailed + ' 个' : '') +
       (r.dialogs ? ' · 弹窗 ' + r.dialogs + ' 个' : '');
     $('resultWarn').hidden = true;
   }
@@ -411,6 +524,7 @@ function readOpts() {
   return {
     fullPage: !scope || scope.value !== 'viewport',
     images: $('opt-images').checked,
+    videos: $('opt-videos').checked,
     fields: $('opt-fields').checked,
     dialogs: $('opt-dialogs').checked,
     raw: $('opt-raw').checked,
@@ -427,6 +541,7 @@ function applyOpts(o) {
   if (radio) radio.checked = true;
   const map = {
     'opt-images': o.images,
+    'opt-videos': o.videos,
     'opt-fields': o.fields,
     'opt-dialogs': o.dialogs,
     'opt-raw': o.raw,

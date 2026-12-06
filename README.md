@@ -11,6 +11,7 @@
 | 可见文本与结构 | 按渲染后的 DOM 保存，`<script>`、事件属性、`<base>` 等一律剥离 |
 | 样式 | 内联 `computedStyle`，跨域样式表自动 `fetch` 回退，离线打开不变形 |
 | 图片 | `<img>`（含 `srcset`、懒加载 `data-src`）、CSS 背景图、`<canvas>` 转图，全部落成独立文件 |
+| 视频 | 页面 `<video>` 的真实取流地址（含抖音这类用 MSE/blob 播放的站点），下载为 `videos/00N.mp4` |
 | 表单状态 | 输入框的当前值、勾选状态、下拉选中项、多行文本 |
 | 页面内弹窗 / 浮层 | 登录框、灯箱、公告层、toast 等，按 `role=dialog`、`aria-modal`、`dialog[open]`、class/id 关键词识别，结构化存入 `dialogs.json` |
 | 视频 / iframe | 保留封面或占位块，避免离线打开时空白或报错 |
@@ -50,7 +51,8 @@
         │   ├── index.html          # 离线可打开的成品
         │   ├── data.json           # 文本、字段、链接、图片清单
         │   ├── dialogs.json        # 页面内弹窗的结构化记录
-        │   └── images/001.png …    # 原图
+        │   ├── images/001.png …    # 原图
+        │   └── videos/001.mp4 …    # 页面视频（如有）
         └── round-2/                # 内容变化后的新一轮
 ```
 
@@ -84,10 +86,10 @@ node --check popup/popup.js
 # ZIP 打包单测（store-only，自写实现，支持中文路径）
 node test/zip.test.mjs
 
-# 端到端：下载模式（23 项断言）
+# 端到端：下载模式（29 项断言）
 python test/e2e_test.py
 
-# 端到端：File System Access 写盘链路（19 项断言，用 OPFS 顶替目录句柄）
+# 端到端：File System Access 写盘链路（20 项断言，用 OPFS 顶替目录句柄）
 python test/fsa_test.py
 ```
 
@@ -97,9 +99,22 @@ python test/fsa_test.py
 
 - 浏览器内部页（`edge://`、`chrome://`）、扩展商店、PDF 阅读器、受保护页面无法采集
 - 需要登录的图片若受站点防盗链限制，可能下载失败（会在 `data.json` 里标记 failed）
+- 视频靠页面的真实取流地址下载：MSE/blob 播放的站点靠扫描网络请求拿到地址，能下到完整文件；但 HLS/DASH 分片流只能取到单段，可能不完整
+- 视频单文件上限 300MB；下载模式（未选目录）不带 Cookie，部分站点会 403
 - 页面内弹窗按结构特征识别，个别用非标准 class 的自定义浮层可能漏掉
 - 动态加载中、采集瞬间尚未渲染的内容不会被保存
 - 写盘依赖弹窗保持打开；弹窗关闭会中断当前这一轮
+
+## 附带的抖音取流脚本
+
+`tools/douyin_video.py` 是开发时用的辅助脚本：用 CDP 打开真实 Edge 让页面自己拉流，再从 `performance` 里取真实地址、带 Cookie 下载完整 mp4。
+
+```bash
+python tools/douyin_video.py 7711323605631503635 --out 快照/douyin
+python tools/douyin_video.py "https://www.douyin.com/jingxuan?modal_id=7713869127739264282"
+```
+
+仅用于备份自己有权保存的内容，请遵守站点条款与著作权规定。
 
 ## 许可
 

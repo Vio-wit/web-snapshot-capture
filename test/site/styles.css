@@ -104,3 +104,19 @@ iframe { border: 1px solid #e5e7eb; border-radius: 8px; }
   font: inherit;
   cursor: pointer;
 }
+
+.videobox {
+  margin-top: 16px;
+}
+
+.videobox video {
+  border-radius: 8px;
+  background: #0f172a;
+  display: block;
+}
+
+.video-tip {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #64748b;
+}

@@ -206,6 +206,23 @@ async function saveByDownload(res, opts) {
   });
   await Promise.all(workers);
 
+  // 视频：下载模式只能直接抓地址（不带 Cookie，部分站点会 403）
+  const vids = res.videos || [];
+  const videoSaved = [];
+  const videoFailed = [];
+  for (let i = 0; i < vids.length; i++) {
+    const v = vids[i];
+    if (!v.url || v.blob) {
+      videoFailed.push({ url: v.url || '', error: v.blob ? 'blob 地址无法直接保存' : '空地址' });
+      continue;
+    }
+    const name = String(i + 1).padStart(3, '0') + '.' +
+      ((String(v.url).match(/\.(mp4|m4v|webm|mov)(?=$|[?#])/i) || [])[1] || 'mp4').toLowerCase().replace('m4v', 'mp4');
+    const dl = await downloadRemote(v.url, folder + '/videos/' + name);
+    if (dl.ok) videoSaved.push({ index: v.index, file: name, url: v.url });
+    else videoFailed.push({ url: v.url, error: dl.error });
+  }
+
   const urlByToken = new Map(res.images.map((i) => [i.token, i.url]));
   let html = String(res.html).replace(/%%IMG_(\d+)%%/g, (token) => {
     const name = nameByToken.get(token);
@@ -214,6 +231,13 @@ async function saveByDownload(res, opts) {
   });
   html = html.replace(/data-snap-src="/g, 'src="');
 
+  videoSaved.forEach((v) => {
+    const re = new RegExp('<div[^>]*data-snap-video-slot="' + v.index + '"[^>]*>[\\s\\S]*?</div>');
+    html = html.replace(re,
+      '<video controls preload="metadata" playsinline src="videos/' + v.file + '"' +
+      ' style="max-width:100%;height:auto;background:#0f172a;border-radius:8px;"></video>');
+  });
+
   let data = res.data;
   if (data) {
     data.images = (data.images || []).map((img, i) => {
@@ -221,12 +245,18 @@ async function saveByDownload(res, opts) {
       const name = token ? nameByToken.get(token) : null;
       return Object.assign({}, img, { localFile: name ? 'images/' + name : '' });
     });
+    data.videos = (data.videos || []).map((v) => {
+      const hit = videoSaved.find((f) => f.index === v.index);
+      return Object.assign({}, v, { localFile: hit ? 'videos/' + hit.file : '' });
+    });
     data.snapshot = {
       folder,
       savedAt: humanTime(),
       signature: res.report.signature,
       imagesSaved: downloaded.length,
       imagesFailed: failed.length,
+      videosSaved: videoSaved.length,
+      videosFailed: videoFailed.length,
       warnings: res.report.warnings,
       stats: res.report.stats
     };
@@ -280,6 +310,7 @@ async function saveByDownload(res, opts) {
     title: res.report.title,
     url: res.report.url,
     images: { total: res.images.length, saved: downloaded.length, failed: failed.length },
+    videos: { total: vids.length, saved: videoSaved.length, failed: videoFailed.length },
     fields: res.report.stats.fieldsExtracted || 0,
     dialogs: res.report.stats.dialogs || 0,
     warnings: res.report.warnings || [],
@@ -308,7 +339,7 @@ function buildReadme(res, ctx) {
     '  表单字段：' + (s.formFields || 0) + ' 个',
     '  弹窗/浮层：' + (s.dialogs || 0) + ' 个',
     '  内嵌 iframe：' + (s.iframes || 0) + ' 个（未保存内容）',
-    '  视频：' + (s.videos || 0) + ' 个（仅保留封面）',
+    '  视频：' + (s.videosFound || 0) + ' 个地址（下载模式不带 Cookie，可能失败）',
     '  样式体积：' + Math.round((s.cssBytes || 0) / 1024) + ' KB，HTML 体积：' + Math.round((s.htmlBytes || 0) / 1024) + ' KB',
     '  采集耗时：' + (s.ms || 0) + ' ms',
     '',
@@ -318,9 +349,10 @@ function buildReadme(res, ctx) {
     '  data.json     字段清单：标题、正文、表单、表格、链接、图片、弹窗；',
     '  dialogs.json  页面内弹窗/浮层的内容（如有）；',
     '  images/       页面上的原始图片文件。',
+    '  videos/       页面上的视频文件（如有）。',
     '',
     '【已知限制】',
-    '  · 视频、音频、iframe 内部内容、需要实时请求的数据不会保存；',
+    '  · 音频、iframe 内部内容、需要实时请求的数据不会保存；',
     '  · 跨域样式表若站点未开放 CORS，可能缺部分样式；',
     '  · 自定义字体、CSS 里的相对路径小图标离线后可能丢失；',
     '  · 依赖 JS 渲染的虚拟滚动列表，只保存滚动过程中出现过的内容；',

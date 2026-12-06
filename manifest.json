@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "网页快照采集器",
-  "version": "1.1.0",
-  "description": "一键把当前网页保存成可离线还原的快照，并把页面上的原图下载到本地文件夹。",
+  "version": "1.2.0",
+  "description": "一键把当前网页保存成可离线还原的快照，并把页面上的原图与视频下载到本地文件夹。",
   "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",

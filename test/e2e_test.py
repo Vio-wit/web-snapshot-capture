@@ -50,7 +50,7 @@ def free_port():
 
 def serve():
     handler = lambda *a, **kw: http.server.SimpleHTTPRequestHandler(*a, directory=SITE, **kw)
-    httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd
 
@@ -190,6 +190,18 @@ def main():
         check("data.json 存在", os.path.exists(os.path.join(snap_dir, "data.json")))
         check("README.txt 存在", os.path.exists(os.path.join(snap_dir, "README.txt")))
 
+        vid_dir = os.path.join(snap_dir, "videos")
+        vids = os.listdir(vid_dir) if os.path.isdir(vid_dir) else []
+        check("视频目录存在", os.path.isdir(vid_dir), vid_dir)
+        check("视频文件已下载", len(vids) >= 1, vids)
+        if vids:
+            vpath = os.path.join(vid_dir, vids[0])
+            vsize = os.path.getsize(vpath)
+            with open(vpath, "rb") as f:
+                vhead = f.read(16)
+            check("视频体积正常", vsize > 500000, vsize)
+            check("视频是有效 mp4", b"ftyp" in vhead, vhead[:12])
+
         if os.path.exists(html_path):
             html = open(html_path, encoding="utf-8").read()
             check("HTML 含标题", "测试页标题" in html)
@@ -199,6 +211,8 @@ def main():
             check("HTML 保留背景图引用", 'images/' in html and ('url(&quot;images/' in html or 'url(images/' in html))
             check("HTML 保留表单值", 'value="测试用户"' in html)
             check("HTML 保留选中项", 'selected' in html)
+            check("HTML 引用本地视频", 'src="videos/' in html, html.count('src="videos/'))
+            check("HTML 无残留视频占位", "%%VID_" not in html)
 
         data_path = os.path.join(snap_dir, "data.json")
         if os.path.exists(data_path):

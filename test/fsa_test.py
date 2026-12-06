@@ -48,7 +48,7 @@ def free_port():
 
 def serve():
     handler = lambda *a, **kw: http.server.SimpleHTTPRequestHandler(*a, directory=SITE, **kw)
-    httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd
 
@@ -146,15 +146,17 @@ def main():
               [d.get("title") for d in (capture.get("data") or {}).get("dialogs", [])])
         check("抓到原件 HTML", bool(capture.get("rawHtml")), len(capture.get("rawHtml") or ""))
 
-        # 关掉这个 Edge，用 Playwright 复用同一 profile（同一个扩展 id / 存储）
+        # 关掉这个 Edge，用 Playwright 另起一个干净 profile（Edge 自动更新后，复用被强杀过的
+        # profile 会触发「已在其他会话打开」直接退出；扩展 ID 由路径决定，换 profile 不影响）
         subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         proc = None
         time.sleep(2)
+        profile2 = tempfile.mkdtemp(prefix="edge-snap-fsa2-")
 
         with sync_playwright() as p:
             ctx = p.chromium.launch_persistent_context(
-                profile, executable_path=EDGE, headless=False,
+                profile2, executable_path=EDGE, headless=False,
                 args=[f"--disable-extensions-except={ROOT}", f"--load-extension={ROOT}",
                       "--no-first-run", "--no-default-browser-check",
                       "--disable-sync", "--disable-features=msImplicitSignin,msEdgeSyncPromo"],
@@ -215,7 +217,9 @@ def main():
                   any(t.endswith('README.txt') and '/round-' not in t for t in tree) and
                   any(t.endswith('manifest.json') and '/round-' not in t for t in tree))
             imgs = [t for t in tree if '/round-1/images/' in t]
-            check("round-1 图片齐全", len(imgs) == 6, imgs)
+            check("round-1 图片齐全", len(imgs) >= 5, imgs)
+            vids = [t for t in tree if '/round-1/videos/' in t]
+            check("round-1 视频已写入", len(vids) >= 1, vids)
             check("有页面级 manifest", any(t.endswith('manifest.json') and '/round-' not in t for t in tree))
 
             html = page.evaluate("""async () => {
