@@ -212,15 +212,16 @@ async function saveByDownload(res, opts) {
   const videoFailed = [];
   for (let i = 0; i < vids.length; i++) {
     const v = vids[i];
-    if (!v.url || v.blob) {
-      videoFailed.push({ url: v.url || '', error: v.blob ? 'blob 地址无法直接保存' : '空地址' });
+    const src = v.fetchUrl || v.url || '';
+    if (!src || v.blob) {
+      videoFailed.push({ url: src, error: v.blob ? 'blob 地址无法直接保存' : '空地址' });
       continue;
     }
     const name = String(i + 1).padStart(3, '0') + '.' +
-      ((String(v.url).match(/\.(mp4|m4v|webm|mov)(?=$|[?#])/i) || [])[1] || 'mp4').toLowerCase().replace('m4v', 'mp4');
-    const dl = await downloadRemote(v.url, folder + '/videos/' + name);
-    if (dl.ok) videoSaved.push({ index: v.index, file: name, url: v.url });
-    else videoFailed.push({ url: v.url, error: dl.error });
+      ((String(src).match(/\.(mp4|m4v|webm|mov)(?=$|[?#])/i) || [])[1] || 'mp4').toLowerCase().replace('m4v', 'mp4');
+    const dl = await downloadRemote(src, folder + '/videos/' + name);
+    if (dl.ok) videoSaved.push({ index: v.index, file: name, url: src });
+    else videoFailed.push({ url: src, error: dl.error });
   }
 
   const urlByToken = new Map(res.images.map((i) => [i.token, i.url]));
@@ -232,9 +233,13 @@ async function saveByDownload(res, opts) {
   html = html.replace(/data-snap-src="/g, 'src="');
 
   videoSaved.forEach((v) => {
-    const re = new RegExp('<div[^>]*data-snap-video-slot="' + v.index + '"[^>]*>[\\s\\S]*?</div>');
+    const re = new RegExp('<div[^>]*data-snap-video-slot="' + v.index + '"[^>]*>([\\s\\S]*?)</div>');
+    const slot = html.match(re);
+    // 占位块里的封面图挂到 poster 上，离线打开时视频仍有封面
+    const poster = slot ? ((slot[1].match(/src="([^"]+)"/) || [])[1] || '') : '';
     html = html.replace(re,
-      '<video controls preload="metadata" playsinline src="videos/' + v.file + '"' +
+      '<video controls preload="metadata" playsinline' + (poster ? ' poster="' + poster + '"' : '') +
+      ' src="videos/' + v.file + '"' +
       ' style="max-width:100%;height:auto;background:#0f172a;border-radius:8px;"></video>');
   });
 

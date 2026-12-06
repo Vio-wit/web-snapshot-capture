@@ -229,6 +229,126 @@ async function fetchVideoToFile(url, dirHandle, name) {
   }
 }
 
+/* 视频防盗链：不少站点按 Referer 校验，浏览器 fetch 改不了这个头，
+ * 只能用 declarativeNetRequest 在会话内临时改写，采完立刻撤掉。 */
+const VIDEO_RULE_BASE = 9100;
+const VIDEO_RULE_MAX = 8;
+
+async function installFetchRules(pageUrl, urls) {
+  if (!chrome.declarativeNetRequest) return false;
+  const hosts = [];
+  urls.forEach((u) => {
+    try {
+      const h = new URL(u).hostname;
+      if (h && hosts.indexOf(h) < 0) hosts.push(h);
+    } catch (e) { /* 非法地址跳过 */ }
+  });
+  if (!hosts.length) return false;
+  const rules = hosts.slice(0, VIDEO_RULE_MAX).map((h, i) => ({
+    id: VIDEO_RULE_BASE + i,
+    priority: 3,
+    action: {
+      type: 'modifyHeaders',
+      requestHeaders: [
+        { header: 'referer', operation: 'set', value: pageUrl },
+        { header: 'origin', operation: 'remove' }
+      ]
+    },
+    condition: { requestDomains: [h], resourceTypes: ['xmlhttprequest', 'media', 'other'] }
+  }));
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: Array.from({ length: VIDEO_RULE_MAX }, (_, i) => VIDEO_RULE_BASE + i),
+      addRules: rules
+    });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function clearFetchRules() {
+  if (!chrome.declarativeNetRequest) return;
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: Array.from({ length: VIDEO_RULE_MAX }, (_, i) => VIDEO_RULE_BASE + i)
+    });
+  } catch (e) { /* ignore */ }
+}
+
+/* 校验文件头，防止把 403 页面或半截分片当成视频存下来 */
+async function looksLikeVideo(dirHandle, name, ext) {
+  try {
+    const fh = await dirHandle.getFileHandle(name);
+    const file = await fh.getFile();
+    if (file.size < 50000) return { ok: false, reason: '文件过小（' + file.size + ' 字节）' };
+    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const ascii = String.fromCharCode.apply(null, head);
+    if (ext === 'webm' || ext === 'mkv') {
+      const ebml = head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3;
+      return ebml ? { ok: true, size: file.size } : { ok: false, reason: '不是有效的 webm' };
+    }
+    if (ascii.indexOf('ftyp') >= 0) return { ok: true, size: file.size };
+    return { ok: false, reason: '文件头不是 mp4（可能被防盗链拦成网页）' };
+  } catch (e) {
+    return { ok: false, reason: String((e && e.message) || e) };
+  }
+}
+
+/* 读出视频的时长与分辨率，用于判断「是不是同一条片子的不同码率」 */
+async function probeVideoMeta(dirHandle, name) {
+  try {
+    const fh = await dirHandle.getFileHandle(name);
+    const file = await fh.getFile();
+    const src = URL.createObjectURL(file);
+    try {
+      const meta = await new Promise((resolve) => {
+        const v = document.createElement('video');
+        v.preload = 'metadata';
+        v.muted = true;
+        const done = (val) => resolve(val);
+        v.onloadedmetadata = () => done({
+          duration: Number.isFinite(v.duration) ? v.duration : 0,
+          w: v.videoWidth || 0, h: v.videoHeight || 0
+        });
+        v.onerror = () => done(null);
+        setTimeout(() => done(null), 4000);
+        v.src = src;
+      });
+      return meta;
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  } catch (e) {
+    return null;
+  }
+}
+
+/* 路径里那串很长的哈希/对象 id，同一视频的各个码率共用它（跨 CDN 也不变） */
+function sourceFingerprint(u) {
+  try {
+    const p = new URL(u, 'https://x/').pathname;
+    const seg = p.split('/').filter((s) => /^[A-Za-z0-9_-]{16,}$/.test(s));
+    return seg.length ? seg[seg.length - 1] : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+/* 判定两条视频是否为同一条片子的不同码率：同源指纹 + 时长相近（+ 分辨率不冲突） */
+function sameVideoSource(a, b) {
+  if (!a || !b) return false;
+  if (!a.w || !a.h || !b.w || !b.h) return false;      // 音轨/取不到尺寸的不参与
+  if (!a.duration || !b.duration) return false;
+  if (Math.abs(a.duration - b.duration) > 0.8) return false;
+  if (a.w && b.w && a.h && b.h && (a.w !== b.w || a.h !== b.h)) {
+    // 分辨率不同也可能是同一视频的另一档清晰度，但要更严格的时长一致性
+    if (Math.abs(a.duration - b.duration) > 0.15) return false;
+  }
+  const fa = sourceFingerprint(a.url);
+  return !!fa && fa === sourceFingerprint(b.url);
+}
+
 /* ---------------- 主流程 ---------------- */
 
 async function writeSnapshot(capture) {
@@ -299,26 +419,95 @@ async function writeSnapshot(capture) {
 
   // 1.5) 视频
   const videos = capture.videos || [];
-  const videoFiles = [];       // { index, file, bytes, url }
+  let videoFiles = [];         // { index, file, bytes, url }
   const videoFailed = [];
+  const videoDeduped = [];     // 判为同一视频的多余码率
+  const videoProbe = [];       // 每个落盘视频读到的时长/分辨率，便于事后核对
   if (videos.length) {
+    // 先临时放开 Referer/Origin，绕过视频 CDN 的防盗链（采完即撤）
+    const targets = videos.map((v) => v.fetchUrl || v.url).filter((u) => /^https?:/i.test(u || ''));
+    const rulesOn = targets.length ? await installFetchRules(url, targets) : false;
+
     let vidDir = null;
-    for (let i = 0; i < videos.length; i++) {
-      const v = videos[i];
-      setProgress('download', '下载视频 ' + (i + 1) + '/' + videos.length);
-      if (!v.url || v.blob) {
-        videoFailed.push({ url: v.url || '', error: v.blob ? 'blob 地址无法直接保存' : '空地址' });
-        continue;
+    try {
+      for (let i = 0; i < videos.length; i++) {
+        const v = videos[i];
+        const src = v.fetchUrl || v.url || '';
+        setProgress('download', '下载视频 ' + (i + 1) + '/' + videos.length);
+        if (!src || v.blob) {
+          videoFailed.push({ url: src, error: v.blob ? 'blob 地址无法直接保存' : '空地址' });
+          continue;
+        }
+        try {
+          if (!vidDir) vidDir = await roundDir.getDirectoryHandle('videos', { create: true });
+          const ext = videoExtOf('', src);
+          const name = String(i + 1).padStart(3, '0') + '.' + ext;
+          const got = await fetchVideoToFile(src, vidDir, name);
+          if (!got.ok) {
+            videoFailed.push({ url: src, error: got.error });
+            continue;
+          }
+          const check = await looksLikeVideo(vidDir, name, ext);
+          if (!check.ok) {
+            try { await vidDir.removeEntry(name); } catch (e) { /* ignore */ }
+            videoFailed.push({ url: src, error: check.reason + (rulesOn ? '' : '（未能改写 Referer）') });
+            continue;
+          }
+          videoFiles.push({ index: v.index, file: name, bytes: check.size, url: src });
+        } catch (e) {
+          videoFailed.push({ url: src, error: String((e && e.message) || e) });
+        }
       }
-      try {
-        if (!vidDir) vidDir = await roundDir.getDirectoryHandle('videos', { create: true });
-        const name = String(i + 1).padStart(3, '0') + '.' + videoExtOf('', v.url);
-        const got = await fetchVideoToFile(v.url, vidDir, name);
-        if (got.ok) videoFiles.push({ index: v.index, file: name, bytes: got.bytes, url: v.url });
-        else videoFailed.push({ url: v.url, error: got.error });
-      } catch (e) {
-        videoFailed.push({ url: v.url, error: String((e && e.message) || e) });
+    } finally {
+      if (rulesOn) await clearFetchRules();
+    }
+
+    /* 抖音这类 DASH 站点把画面和音轨拆成两个文件：音轨那条分辨率是 0×0。
+     * 先读出每个文件的时长/分辨率，标出音轨，再合并同一视频的多档清晰度。 */
+    if (videoFiles.length && vidDir) {
+      setProgress('download', '识别视频与音轨');
+      const rows = [];
+      for (const v of videoFiles) {
+        const meta = await probeVideoMeta(vidDir, v.file);
+        v.audioOnly = !!meta && !meta.w && !meta.h;
+        v.duration = meta ? Math.round(meta.duration * 10) / 10 : 0;
+        rows.push({ v, meta });
       }
+      rows.forEach((row) => {
+        videoProbe.push({
+          file: row.v.file, bytes: row.v.bytes || 0,
+          duration: row.meta ? Math.round(row.meta.duration * 10) / 10 : null,
+          width: row.meta ? row.meta.w : null, height: row.meta ? row.meta.h : null,
+          audioOnly: !!row.v.audioOnly,
+          fingerprint: sourceFingerprint(row.v.url)
+        });
+      });
+
+      if (videoFiles.length > 1) {
+        setProgress('download', '合并同一视频的多个码率');
+        const kept = [];
+        for (const cur of rows) {
+          if (cur.v.audioOnly) { kept.push(cur); continue; }   // 音轨不参与合并
+          const twin = kept.find((k) => !k.v.audioOnly && k.meta && cur.meta &&
+            sameVideoSource(k.meta, cur.meta) && sameVideoSource(cur.meta, k.meta));
+          if (!twin) { kept.push(cur); continue; }
+          const curBigger = (cur.v.bytes || 0) > (twin.v.bytes || 0);
+          const big = curBigger ? cur : twin;
+          const small = curBigger ? twin : cur;
+          if (curBigger) kept[kept.indexOf(twin)] = cur;
+          try { await vidDir.removeEntry(small.v.file); } catch (e) { /* ignore */ }
+          videoDeduped.push({ index: small.v.index, file: small.v.file, into: big.v.file, bytes: small.v.bytes || 0 });
+          big.v.merged = (big.v.merged || []).concat(small.v.file);
+        }
+        videoFiles = kept.map((k) => k.v);
+      }
+
+      // 音轨挂到时长最接近的那个画面文件上，方便 HTML 里成对显示
+      videoFiles.filter((v) => v.audioOnly).forEach((a) => {
+        const host = videoFiles.find((v) => !v.audioOnly && v.duration &&
+          Math.abs(v.duration - a.duration) <= 1.2);
+        if (host) { host.audioFile = a.file; a.audioOfIndex = host.index; }
+      });
     }
   }
 
@@ -331,12 +520,37 @@ async function writeSnapshot(capture) {
   });
   html = html.replace(/data-snap-src="/g, 'src="');
 
-  // 视频槽位换成真正的 <video>
+  // 视频槽位换成真正的 <video>；音轨槽位换成 <audio>，并注明它属于哪段画面
   videoFiles.forEach((v) => {
-    const re = new RegExp('<div[^>]*data-snap-video-slot="' + v.index + '"[^>]*>[\\s\\S]*?</div>');
+    const re = new RegExp('<div[^>]*data-snap-video-slot="' + v.index + '"[^>]*>([\\s\\S]*?)</div>');
+    const slot = html.match(re);
+    // 占位块里的封面图要保留下来，挂到 poster 上，否则离线后视频没有封面
+    const posterSrc = slot ? ((slot[1].match(/src="([^"]+)"/) || [])[1] || '') : '';
+    const posterAttr = posterSrc ? ' poster="' + posterSrc + '"' : '';
+    if (v.audioOnly) {
+      if (v.audioOfIndex !== undefined) {
+        html = html.replace(re,
+          '<p class="snapshot-note" style="color:#64748b;font-size:13px;">该视频的音轨已单独保存为 ' +
+          v.file + '（DASH 站点把画面与声音拆开传输）</p>');
+      } else {
+        html = html.replace(re,
+          '<audio controls preload="metadata" src="videos/' + v.file + '" style="width:100%;"></audio>' +
+          '<p class="snapshot-note" style="color:#64748b;font-size:13px;">音频：videos/' + v.file + '</p>');
+      }
+      return;
+    }
     html = html.replace(re,
-      '<video controls preload="metadata" playsinline src="videos/' + v.file + '"' +
-      ' style="max-width:100%;height:auto;background:#0f172a;border-radius:8px;"></video>');
+      '<video controls preload="metadata" playsinline' + posterAttr + ' src="videos/' + v.file + '"' +
+      ' style="max-width:100%;height:auto;background:#0f172a;border-radius:8px;"></video>' +
+      (v.audioFile ? '<p class="snapshot-note" style="color:#64748b;font-size:13px;">' +
+        '本文件为无声画面，音轨单独保存在 videos/' + v.audioFile + '</p>' : ''));
+  });
+  // 被合并掉的多码率槽位：换成一行说明，指向实际保留下来的文件
+  videoDeduped.forEach((d) => {
+    html = html.replace(
+      new RegExp('<div[^>]*data-snap-video-slot="' + d.index + '"[^>]*>[\\s\\S]*?</div>'),
+      '<p class="snapshot-note" style="color:#64748b;font-size:13px;">同一视频的另一码率已合并保存为 ' +
+      d.into + '</p>');
   });
   // 没下到的视频，把提示文字改成「未能保存」
   html = html.replace(/(<div[^>]*data-snap-video-slot="\d+"[^>]*>)([\s\S]*?)(<\/div>)/g,
@@ -363,7 +577,10 @@ async function writeSnapshot(capture) {
       const hit = videoFiles.find((f) => f.index === v.index);
       return Object.assign({}, v, {
         localFile: hit ? 'videos/' + hit.file : '',
-        bytes: hit ? hit.bytes : 0
+        bytes: hit ? hit.bytes : 0,
+        audioOnly: !!(hit && hit.audioOnly),
+        audioFile: (hit && hit.audioFile) || '',
+        mergedVariants: hit && hit.merged ? hit.merged : undefined
       });
     });
     data.snapshot = {
@@ -376,6 +593,8 @@ async function writeSnapshot(capture) {
       imagesFailed: failed.length,
       videosSaved: videoFiles.length,
       videosFailed: videoFailed.length,
+      videosDeduped: videoDeduped.length,
+      videoProbe,
       warnings: capture.report.warnings,
       stats: capture.report.stats
     };
@@ -405,7 +624,8 @@ async function writeSnapshot(capture) {
     '',
     '【本轮统计】',
     '  图片：' + nameByToken.size + ' 张成功 / ' + failed.length + ' 张失败（共 ' + images.length + ' 张）',
-    '  视频：' + videoFiles.length + ' 个成功 / ' + videoFailed.length + ' 个失败（共 ' + videos.length + ' 个）',
+    '  视频：' + videoFiles.length + ' 个成功 / ' + videoFailed.length + ' 个失败（共 ' + videos.length + ' 个）' +
+      (videoDeduped.length ? '，另合并同一视频的 ' + videoDeduped.length + ' 个多码率版本' : ''),
     '  表单字段：' + ((capture.report.stats && capture.report.stats.formFields) || 0) + ' 个',
     '  弹窗/浮层：' + ((capture.report.stats && capture.report.stats.dialogs) || 0) + ' 个',
     '  采集耗时：' + ((capture.report.stats && capture.report.stats.ms) || 0) + ' ms',
@@ -468,6 +688,8 @@ async function writeSnapshot(capture) {
     imagesFailed: failed.length,
     videosSaved: videoFiles.length,
     videosFailed: videoFailed.length,
+    videosDeduped: videoDeduped.length,
+    videoProbe,
     dialogs: (capture.report.stats && capture.report.stats.dialogs) || 0,
     title
   };

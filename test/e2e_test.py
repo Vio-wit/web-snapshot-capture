@@ -231,16 +231,30 @@ def main():
                 pg = b.new_page(viewport={"width": 1000, "height": 800})
                 pg.goto("file:///" + html_path.replace("\\", "/"))
                 pg.wait_for_timeout(1200)
-                info = pg.evaluate("""() => ({
-                    imgs: Array.from(document.images).filter(i => i.naturalWidth > 0).length,
-                    broken: Array.from(document.images).filter(i => i.complete && i.naturalWidth === 0).length,
-                    textLen: document.body.innerText.length,
-                    canvasImg: !!document.querySelector('[data-snapshot-canvas]'),
-                    iframeBox: !!document.querySelector('[data-snapshot-iframe]'),
-                    banner: !!document.querySelector('[data-snapshot-banner]')
-                })""")
+                # 等图片解码完成再断言，否则会比真实结果少一张（竞态）
+                try:
+                    pg.wait_for_function(
+                        "() => Array.from(document.images).every(i => i.complete)",
+                        timeout=4000)
+                except Exception:
+                    pass
+                info = pg.evaluate("""() => {
+                    const v = document.querySelector('video');
+                    return {
+                        total: document.images.length,
+                        imgs: Array.from(document.images).filter(i => i.naturalWidth > 0).length,
+                        broken: Array.from(document.images).filter(i => i.complete && i.naturalWidth === 0).length,
+                        videoPoster: v ? (v.getAttribute('poster') || '') : '',
+                        textLen: document.body.innerText.length,
+                        canvasImg: !!document.querySelector('[data-snapshot-canvas]'),
+                        iframeBox: !!document.querySelector('[data-snapshot-iframe]'),
+                        banner: !!document.querySelector('[data-snapshot-banner]')
+                    };
+                }""")
                 print("离线页面:", info)
-                check("离线图片全部可显示", info["imgs"] >= 5, info)
+                # 图片文件 6 张，其中视频封面挂在 <video poster> 上，所以 <img> 只剩 5 个
+                check("离线图片全部可显示", info["imgs"] == info["total"] and info["total"] >= 5, info)
+                check("视频封面已保留", info["videoPoster"], info)
                 check("离线无破图", info["broken"] == 0, info)
                 check("离线正文可读", info["textLen"] > 300, info["textLen"])
                 check("canvas 已转图片", info["canvasImg"])

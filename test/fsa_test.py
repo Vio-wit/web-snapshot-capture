@@ -217,7 +217,7 @@ def main():
                   any(t.endswith('README.txt') and '/round-' not in t for t in tree) and
                   any(t.endswith('manifest.json') and '/round-' not in t for t in tree))
             imgs = [t for t in tree if '/round-1/images/' in t]
-            check("round-1 图片齐全", len(imgs) >= 5, imgs)
+            check("round-1 图片齐全", len(imgs) == 6, imgs)
             vids = [t for t in tree if '/round-1/videos/' in t]
             check("round-1 视频已写入", len(vids) >= 1, vids)
             check("有页面级 manifest", any(t.endswith('manifest.json') and '/round-' not in t for t in tree))
